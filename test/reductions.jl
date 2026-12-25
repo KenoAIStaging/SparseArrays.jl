@@ -656,7 +656,7 @@ end
     @test sum(sparse([true false]); dims = 2, sparse = true) isa SparseMatrixCSC{Int}
     @static if COMPREHENSIVE
     @test maximum(sparse(Int8[1 2; 3 4]); dims = 1, sparse = true) isa SparseMatrixCSC{Int8}
-    @test sum(sparse(Int8[1 2; 3 4]); dims = 1, init = Int8(1), sparse = true) isa SparseMatrixCSC{Int8}
+    @test sum(sparse(Int8[1 2; 3 4]); dims = 1, init = Int8(1), sparse = true) isa SparseMatrixCSC{Int}
     end
     # empty dimensions
     for (m, n) in ((0, 4), (4, 0), (@static COMPREHENSIVE ? ((0, 0),) : ())...), dims in (1, 2, (1, 2))
@@ -795,6 +795,40 @@ end
     # the element type of the dense result for a `Union`, and no f(0) for a full matrix
     @test sum(sparse(Union{Int,Float64}[1.5 2; 3 4]); dims = 1, sparse = true) == [4.5 6.0]
     @test maximum(x -> 1 ÷ x, sparse([1 2; 3 4]); dims = 1, sparse = true) == [1 0]
+    end
+    # an `init` whose type cannot hold the reduced values, which keep their value and type
+    H = sparse([0.5 0 0.25; 0 1e40 0])
+    @test mismatch(sum(H; dims = 2, init = 0, sparse = true), [0.75; 1e40;;]) === nothing
+    @static if COMPREHENSIVE
+    uninferred(x) = Ref{Any}(x)[]
+    U, h = sparse(Union{Missing,Float64}[0.5 0 1; 0 missing 0]), sparsevec([0.5, 0.0, 0.25])
+    for (f, op, init, X) in Any[
+            (identity, +, 0f0, H), (identity, max, 0, H), (x -> x / 2, +, 0, sparse([1 0 2; 0 3 0])),
+            (identity, +, 0, sparse([1im 0 2; 0 0 1])), (identity, Base.add_sum, Int8(0), sparse(Int8[100 0 100; 0 1 0])),
+            (identity, +, 0, H'), (identity, +, 0, view(H, :, [3, 1])), (identity, +, 0, h), (identity, +, 0, h'),
+            # in order, for an `op` not known to commute
+            (identity, (x, y) -> x + y, 0, H), (x -> x + 1, (x, y) -> x + y, 0, H),
+            # inference finds no concrete type
+            (identity, firstnz, 0, H), (uninferred, +, 0, H), (x -> uninferred(x) + 1, +, 0, H), (uninferred, +, 0, h),
+            (uninferred, +, 0, spzeros(2, 3)),
+            (identity, +, 0.0, U), (identity, +, 0, U), (identity, +, 0, sparse(Union{Missing,Int}[1 0; 0 2])),
+            # `missing` is the only value stored, but not the only one
+            (identity, +, 0.0, sparse([1], [2], Union{Missing,Float64}[missing], 2, 3)),
+            (identity, +, 0.0, sparsevec([2], Union{Missing,Float64}[missing], 3))],
+        dims in (1, 2, (1, 2), 3)
+        M = Array(X)
+        # each slice reduced on its own, as a dense array
+        rd = map(CartesianIndices(Base.reduced_indices(M, dims))) do I
+            mapreduce(f, op, M[ntuple(d -> d in dims ? (:) : I[d]:I[d], ndims(M))...]; init)
+        end
+        @test mismatch(mapreduce(f, op, X; dims, init, sparse = true), rd) === nothing
+    end
+    # `true * 0xc8` is a `UInt8`, but `prod` goes on with `UInt`
+    @test mismatch(prod(sparse(UInt8[200 100; 3 0]); dims = 2, init = true, sparse = true), UInt[20000; 0;;]) === nothing
+    # the unstored `false`s are counted in an `Int`, which `op` does not return here
+    @test mapreduce(x -> x > 1 ? x / 2 : x, +, sparse([true false; false false]); dims = 2, init = Int8(1), sparse = true) == [2; 1;;]
+    # an empty array reduces to copies of `init`
+    @test mismatch(sum(spzeros(0, 2); dims = 1, init = 0, sparse = true), [0 0]) === nothing
     end
     # an empty column range outside the parent
     V = view(spzeros(4, 5), :, 10:9)

@@ -422,7 +422,22 @@ _seed(f, op, init, x) = op(init, f(x))
 # `A`'s element type. Base may map the stand-in's entry, so it is a zero only if `A` has one.
 _reduced_eltype(f, op, ::Base._InitialValue, A::AbstractArray{T}) where T =
     eltype(Base.reducedim_init(f, op, fill!(Matrix{T}(undef, 1, 1), nnz(A) == length(A) > 0 ? _firststored(A) : zero(T)), 1))
-_reduced_eltype(f, op, init, A) = typeof(init)
+# With `init` it is the type of the values that `op` returns, which need not be that of `init`:
+# `sum(A; dims = 2, init = 0)` of a `Float64` matrix has `Float64` values. The first value may
+# widen again: `prod` of `UInt8`s with `init = true` goes on with `UInt`. An empty array
+# reduces to copies of `init`. Where inference finds no concrete type, this is an abstract one
+# to reduce in, which `_valuetype` narrows.
+function _reduced_eltype(f::F, op::G, init, A::AbstractArray{T}) where {F,G,T}
+    iszero(widelength(A)) && return typeof(init)
+    Tf = promote_op(f, T)
+    T1 = promote_op(op, typeof(init), Tf)
+    T2 = promote_op(op, T1, Tf)
+    Tr = isconcretetype(T2) ? T2 : Union{T1,T2}
+    # Folding in the unstored zeros may widen a value past what `op` returns, and a value of
+    # another type converts to a `Union` only if that is one with `Missing`.
+    any(isconcretetype, (Tr, nonmissingtype(Tr))) || return Any
+    return promote_op(op, Tr, Tf) <: Tr ? Tr : Any
+end
 _firststored(A::AbstractVector) = first(nonzeros(A))
 _firststored(A::AbstractMatrix) = getnzval(A)[first(getnzrange(A, 1))]
 # the reduction of a slice with no entries at all, as Base initializes the dense result
@@ -433,11 +448,30 @@ _reduced_empty(f, op, init, ::Type{T}) where T = init
 _reduce_unstored(f, op, init, ::Type{T}, len) where T =
     len == 0 ? _reduced_empty(f, op, init, T) : _mapreducezeros(f, op, T, len - 1, _seed(f, op, init, zero(T)))
 
-function _sparse_reduced_eltype(f, op, init, A)
+function _sparse_reduced_eltype(f::F, op::G, init, A) where {F,G}
     Tr = _reduced_eltype(f, op, init, A)
-    applicable(zero, Tr) || throw(ArgumentError("cannot store a sparse result of element type $Tr, " *
+    return _isnarrowed(Tr, init) ? Tr : _storable(Tr)
+end
+_storable(::Type{Tr}) where Tr = applicable(zero, Tr) ? Tr :
+    throw(ArgumentError("cannot store a sparse result of element type $Tr, " *
         "which has no zero (as for `extrema`); reduce without `sparse = true`"))
-    return Tr
+# Whether the values are reduced with `init` in an abstract type `Tr`. The result then gets the
+# type of its values `vals`, as `map` finds it for a dense array. Until then the zero of `init`
+# tells which values need not be stored, as `Tr` may have none.
+_isnarrowed(::Type{Tr}, init) where Tr = !(init isa Base._InitialValue || isconcretetype(Tr))
+_valuetype(::Type{Tr}, init, vals) where Tr =
+    _isnarrowed(Tr, init) ? _storable(eltype(map(identity, vals))) : Tr
+_resultzero(::Type{Tr}, init) where Tr = !_isnarrowed(Tr, init) ? zero(Tr) :
+    applicable(zero, init) ? zero(init) : false
+# The reduction `R` of `A` as an `S`, a `SparseMatrixCSC` or a `SparseVector`, of that type.
+function _sparseresult(::Type{S}, ::Type{Tr}, f, op, init, R, A::AbstractArray{T}) where {S,Tr,T}
+    vals = nonzeros(R)
+    if _isnarrowed(Tr, init) && length(vals) < widelength(R)
+        # a slice that is not stored counts too: a `SparseMatrixCSC{Missing}` has no other zero
+        len = Int(widelength(A) ÷ widelength(R))
+        vals = append!(Tr[_reduce_unstored(f, op, init, T, len)], vals)
+    end
+    return convert(S{_valuetype(Tr, init, vals),indtype(A)}, R)
 end
 
 # A slice of `A'` is a slice of `A` along the other dimension. Reducing both dimensions folds
@@ -459,9 +493,10 @@ function _mapreduce_dim_sparse(f, op, init, A::SparseVectorOrView{T,Ti}, dims) w
     Base.reduced_indices(A, dims)   # validates `dims`
     Tr = _sparse_reduced_eltype(f, op, init, A)
     # a dimension beyond 1: every entry is a slice of its own
-    1 in dims || return convert(SparseVector{Tr,Ti}, map(x -> _seed(f, op, init, x), A isa SubArray ? copy(A) : A))
+    1 in dims || return _sparseresult(SparseVector, Tr, f, op, init, map(x -> _seed(f, op, init, x), A isa SubArray ? copy(A) : A), A)
     v = isempty(A) ? _reduced_empty(f, op, init, T) : _seed(identity, op, init, mapreduce(f, op, A))
-    return nnz(A) > 0 || !isequal(v, zero(Tr)) ? SparseVector(1, Ti[1], Tr[v]) : spzeros(Tr, Ti, 1)
+    Tv = _valuetype(Tr, init, (v,))
+    return nnz(A) > 0 || !isequal(v, zero(Tv)) ? SparseVector(1, Ti[1], Tv[v]) : spzeros(Tv, Ti, 1)
 end
 
 function _mapreduce_dim_sparse(f, op, init, A::SparseMatrixCSCOrColumnSubset{T,Ti}, dims) where {T,Ti}
@@ -469,9 +504,10 @@ function _mapreduce_dim_sparse(f, op, init, A::SparseMatrixCSCOrColumnSubset{T,T
     rm, rn = map(length, Base.reduced_indices(A, dims))   # also validates `dims`
     Tr = _sparse_reduced_eltype(f, op, init, A)
     if rm == rn == 1
-        R = spzeros(Tr, Ti, 1, 1)
         v = isempty(A) ? _reduced_empty(f, op, init, T) : _seed(identity, op, init, mapreduce(f, op, A))
-        if nnz(A) > 0 || !isequal(v, zero(Tr))
+        Tv = _valuetype(Tr, init, (v,))
+        R = spzeros(Tv, Ti, 1, 1)
+        if nnz(A) > 0 || !isequal(v, zero(Tv))
             push!(getrowval(R), 1)
             push!(getnzval(R), v)
             getcolptr(R)[2] = 2
@@ -480,13 +516,13 @@ function _mapreduce_dim_sparse(f, op, init, A::SparseMatrixCSCOrColumnSubset{T,T
     elseif (rm == 1 || rn == 1) && !_inorder(f, op, A)
         return _mapreduce_dim_sparse_ordered(f, op, init, A, dims, Tr, rm == 1)
     elseif rm == 1
-        return _mapreducerows_sparse!(f, op, init, spzeros(Tr, Ti, 1, n), A)
+        R = _mapreducerows_sparse!(f, op, init, spzeros(Tr, Ti, 1, n), A)
     elseif rn == 1
-        return _mapreducecols_sparse!(f, op, init, spzeros(Tr, Ti, m, 1), A)
-    else
-        # a dimension beyond 2: every entry is a slice of its own
-        return convert(SparseMatrixCSC{Tr,Ti}, map(x -> _seed(f, op, init, x), A isa SubArray ? copy(A) : A))
+        R = _mapreducecols_sparse!(f, op, init, spzeros(Tr, Ti, m, 1), A)
+    else   # a dimension beyond 2: every entry is a slice of its own
+        R = map(x -> _seed(f, op, init, x), A isa SubArray ? copy(A) : A)
     end
+    return _sparseresult(SparseMatrixCSC, Tr, f, op, init, R, A)
 end
 
 # `sparse = true` for an `op` that may not commute. The two sparse kernels below fold each
@@ -496,7 +532,12 @@ end
 function _mapreduce_dim_sparse_ordered(f, op, init, A::SparseMatrixCSCOrColumnSubset{T,Ti}, dims, ::Type{Tr},
                                        alongrows::Bool) where {T,Ti,Tr}
     m, n = size(A)
-    D = Base._mapreduce_dim(f, op, init, A, dims)
+    if init isa Base._InitialValue || Tr === typeof(init)
+        D = Base._mapreduce_dim(f, op, init, A, dims)
+    else   # a workspace that holds `init` and everything that `op` returns
+        Tw = Union{typeof(init),promote_op(op, typeof(init), promote_op(f, T)),Tr}
+        D = Base.mapreducedim!(f, op, Base.reducedim_initarray(A, dims, init, Tw), A)
+    end
     stores = fill(false, alongrows ? n : m)
     if alongrows
         @inbounds for col in 1:n
@@ -508,12 +549,13 @@ function _mapreduce_dim_sparse_ordered(f, op, init, A::SparseMatrixCSCOrColumnSu
         end
     end
     # a slice that stores nothing is kept when its reduction is not a zero
-    z = zero(Tr)
+    Tv = _valuetype(Tr, init, D)
+    z = zero(Tv)
     @inbounds for i in eachindex(stores)
         stores[i] || (stores[i] = !isequal(D[i], z))
     end
     inds = convert(Vector{Ti}, findall(stores))
-    vals = Tr[D[i] for i in inds]
+    vals = Tv[D[i] for i in inds]
     alongrows || return SparseMatrixCSC(m, 1, Ti[1, length(inds) + 1], inds, vals)
     colptr = Vector{Ti}(undef, n + 1)
     colptr[1] = 1
@@ -527,7 +569,7 @@ end
 function _mapreducerows_sparse!(f, op, init, R::SparseMatrixCSC, A::SparseMatrixCSCOrColumnSubset{T}) where T
     nzval = getnzval(A)
     m, n = size(A)
-    z = zero(eltype(R))
+    z = _resultzero(eltype(R), init)
     # the reduction of a column that stores nothing; when every column is full it is not
     # needed and f(0) is not evaluated, since it might throw
     zunstored = nnz(A) == m*n && m > 0 ? z : _reduce_unstored(f, op, init, T, m)
@@ -563,7 +605,7 @@ end
 function _mapreducecols_sparse!(f, op, init, R::SparseMatrixCSC, A::SparseMatrixCSCOrColumnSubset{T}) where T
     m, n = size(A)
     Tr = eltype(R)
-    z = zero(Tr)
+    z = _resultzero(Tr, init)
     rows = view(getrowval(A), _storedinds(A))
     vals = view(getnzval(A), _storedinds(A))
     nz = length(rows)
