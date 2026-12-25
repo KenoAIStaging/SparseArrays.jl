@@ -599,7 +599,7 @@ function mismatch(@nospecialize(S), @nospecialize(D); Tv=eltype(D), Ti=nothing, 
     Ti === nothing || SparseArrays.indtype(S) === Ti ||
         return "index type $(SparseArrays.indtype(S)), expected $Ti"
     A = Array(S)
-    (approx ? isapprox(A, D) : A == D || isequal(A, D)) ||
+    (approx ? isapprox(A, D) : isequal(A, D) || A == D) ||
         return "the values differ from the dense reference"
     return nothing
 end
