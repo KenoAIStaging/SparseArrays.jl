@@ -53,17 +53,16 @@ SparseArrays neither calls nor wraps SuiteSparse; JuliaSparse/SuiteSparse.jl doe
 solvers give the sparse `lu`, `cholesky`, `ldlt` and `qr` of the eltypes they take through
 the solver interface of `solvers.jl`, like any other package's, and the AMD and COLAMD
 orderings of `sparselu` through the ordering interface of `sparselu.jl`; it uses only public
-names of SparseArrays. Change either interface only with a paired PR there. SuiteSparse.jl uses SparseArrays, so
-SparseArrays cannot depend on it: `src/suitesparse.jl` loads it once SparseArrays is
-loaded, as Julia loads an extension. SuiteSparse.jl owns `UMFPACK`, `CHOLMOD`, `SPQR` and
-`LibSuiteSparse`, and its `__init__` assigns them to the globals SparseArrays declares for
-compatibility; those are not constants, so new code uses
-`SuiteSparse.CHOLMOD`. SparseArrays loads it also while a `juliac` app is compiled, which
-bundles the libraries of the packages in its manifest only, so an app that calls the solvers
-adds SuiteSparse.jl to its project. If it cannot be loaded,
-`lu` and `\` of a square matrix take `sparselu`, whose blocks keep their natural order.
+names of SparseArrays. Change either interface only with a paired PR there. SparseArrays
+depends on SuiteSparse.jl, which therefore has everything that uses SparseArrays in an
+extension, loaded wherever SparseArrays is. SuiteSparse.jl owns `UMFPACK`, `CHOLMOD`, `SPQR`
+and `LibSuiteSparse`, and the `__init__` of the extension assigns them to the globals
+SparseArrays declares for compatibility; those are not constants, so new code binds one to a
+constant, or imports names from it. Without the solvers, as in a build of Julia without GPL
+libraries, `lu` and `\` of a square matrix take `sparselu`, whose blocks keep their natural
+order.
 
-The tests here must pass whether or not SuiteSparse.jl is loaded. A test of a sparse `lu`,
+The tests here must pass with and without the solvers of SuiteSparse.jl. A test of a sparse `lu`,
 `qr`, `cholesky`, `ldlt` or `factorize` of a floating-point, integer or rational eltype, of
 a solve with such a matrix that is square and not triangular and a dense right-hand side,
 or that is rectangular, or of the AMD and COLAMD orderings, goes in SuiteSparse.jl. A

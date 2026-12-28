@@ -561,7 +561,7 @@ _cholcopy(A::Symmetric{<:Complex}) = _densematrix(A, LinearAlgebra.choltype(A))
 # the alternative that an error offers for a matrix that no solver takes
 _solveralternative() = _suitesparse_loaded() ?
     "convert the matrix to an element and index type that a solver takes" :
-    "load SuiteSparse.jl and convert the matrix to an element and index type that its solvers take"
+    "use a build of Julia with the SuiteSparse solvers and convert the matrix to an element and index type that they take"
 
 # ---- `lq`, through `qr` ----
 

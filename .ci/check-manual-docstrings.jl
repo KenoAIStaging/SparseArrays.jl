@@ -21,18 +21,22 @@ using Documenter: Documenter, makedocs
 using Logging: NullLogger, with_logger
 using SparseArrays, SuiteSparse
 
-# the public docstrings of `mods` that a manual made of their `index.md` pages leaves out
-function missing_from_manual(mods::Vector{Module})
+# the module of SuiteSparse.jl that holds the solvers and their docstrings
+const SolversExt = Base.get_extension(SuiteSparse, :SuiteSparseSolversExt)
+
+# the public docstrings of `packages` and their `extensions` that a manual made of the
+# `index.md` pages of the packages leaves out
+function missing_from_manual(packages::Vector{Module}, extensions::Vector{Module}=Module[])
     mktempdir() do root
         src = mkpath(joinpath(root, "src"))
-        pages = map(mods) do m
+        pages = map(packages) do m
             page = string(nameof(m), ".md")
             cp(joinpath(pkgdir(m), "docs", "src", "index.md"), joinpath(src, page))
             page
         end
         # a page refers to the rest of Julia's manual, so its cross-references do not resolve
         doc = with_logger(NullLogger()) do
-            makedocs(; root, modules = mods, pages, sitename = "manual", checkdocs = :public,
+            makedocs(; root, modules = [packages; extensions], pages, sitename = "manual", checkdocs = :public,
                 warnonly = true, doctest = false, remotes = nothing, debug = true,
                 format = Documenter.HTML(size_threshold = nothing, edit_link = nothing,
                     repolink = nothing))
@@ -47,7 +51,7 @@ end
 
 function main(args)
     without = missing_from_manual(Module[SparseArrays])
-    with = missing_from_manual(Module[SparseArrays, SuiteSparse])
+    with = missing_from_manual(Module[SparseArrays, SuiteSparse], Module[SolversExt])
     ok = true
     if without != with
         ok = false

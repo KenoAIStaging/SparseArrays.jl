@@ -1,12 +1,12 @@
 #!/usr/bin/env julia
 # This file is a part of Julia. License is MIT: https://julialang.org/license
 
-# SuiteSparse lives in JuliaSparse/SuiteSparse.jl, and the tests here must pass whether or
-# not it is loaded (see AGENTS.md). This lint fails when a Julia file under `src/` or
+# SuiteSparse lives in JuliaSparse/SuiteSparse.jl, and the tests here must pass with and
+# without its solvers (see AGENTS.md). This lint fails when a Julia file under `src/` or
 # `test/` names a SuiteSparse module, type or library, or factorizes a sparse literal,
 # which reaches SuiteSparse.jl's solvers when it is loaded. It cannot see a factorization
 # of a sparse variable, so it is a backstop for review, not a replacement.
-# `src/suitesparse.jl`, which loads SuiteSparse.jl and binds its modules, is exempt.
+# `src/suitesparse.jl`, which loads SuiteSparse.jl and declares names for its modules, is exempt.
 
 const roots = ("src", "test")
 const exempt = ("src/suitesparse.jl",)
