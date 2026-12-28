@@ -53,4 +53,7 @@ function _precompile_suitesparse()
     return
 end
 
+# SuiteSparse.jl also loads Serialization, and no manifest tells Julia so. Hence the entry in
+# Project.toml: Julia precompiles the extensions that Serialization triggers only if it knows
+# from the manifest that a package loads it.
 __init__() = (push!(Base.package_callbacks, _load_suitesparse); nothing)

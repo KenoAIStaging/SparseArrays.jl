@@ -469,4 +469,19 @@ end
     end
 end
 
+# An extension that one of these packages triggers is precompiled in time only if the manifest
+# names the package, and so it has to be a dependency of SparseArrays. SuiteSparse.jl cannot be
+# one, as it uses SparseArrays, and its library is left out on purpose.
+@testset "the packages that load with SparseArrays are its dependencies" begin
+    script = """
+        started_with = Set(keys(Base.loaded_modules))
+        using SparseArrays
+        join(stdout, (pkg.name for pkg in setdiff(keys(Base.loaded_modules), started_with)), ' ')
+        """
+    loaded = split(readchomp(`$(Base.julia_cmd()) --startup-file=no -e $script`))
+    project = Base.parsed_toml(joinpath(pkgdir(SparseArrays), "Project.toml"))
+    @test "SparseArrays" in loaded
+    @test setdiff(loaded, keys(project["deps"])) ⊆ ["SparseArrays", "SuiteSparse", "SuiteSparse_jll"]
+end
+
 end # module
